@@ -93,3 +93,16 @@ test('POST /api/fact: правка из веба пишет историю с «
   assert.ok(r.body.archived);
   assert.equal((await j('/api/facts')).body.facts.length, 10);
 });
+
+test('через веб пишутся только заметки: .git, скрипты и служебные папки закрыты; скрипты в заметках не выполняются', async () => {
+  fs.mkdirSync(path.join(dir, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.git', 'config'), '[core]\n');
+  for (const id of ['vault/.git/config', 'vault/.git/x.md', 'vault/facts/facts.json', 'vault/../x.md', 'vault/project'])
+    assert.equal((await post('/api/save', { id, content: 'x' })).status, 500, id);
+  assert.equal((await post('/api/delete', { id: 'vault/.git/config' })).status, 500);
+  assert.equal(fs.readFileSync(path.join(dir, '.git', 'config'), 'utf8'), '[core]\n');
+  const note = 'vault/project/project_delivery_test.md';
+  assert.equal((await post('/api/save', { id: note, content: '# ok\n' })).status, 200);
+  assert.match((await fetch(BASE + '/')).headers.get('content-security-policy'), /script-src 'self';/);
+  assert.equal((await fetch(BASE + '/file/' + note)).headers.get('content-security-policy'), 'sandbox');
+});

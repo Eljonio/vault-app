@@ -29,9 +29,11 @@ const MIME = {
   '.md': 'text/markdown; charset=utf-8', '.ico': 'image/x-icon', '.woff2': 'font/woff2',
 };
 
-function send(res, code, body, type = 'application/json; charset=utf-8') {
+// Скрипты — только наши файлы: сырой HTML внутри заметки (<img onerror=…>) ничего не выполнит.
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src * data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+function send(res, code, body, type = 'application/json; charset=utf-8', csp = CSP) {
   const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
-  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': csp });
   res.end(data);
 }
 
@@ -43,6 +45,13 @@ function resolveId(id) {
   if (!root) return null;
   const abs = path.resolve(root, ...rest);
   if (abs !== root && !abs.startsWith(root + path.sep)) return null;
+  return abs;
+}
+
+// писать через веб можно только заметки: .md и не в служебных папках (.git, .trash, .obsidian)
+function noteAbs(id) {
+  const abs = resolveId(id);
+  if (!abs || !abs.endsWith('.md') || id.split('/').some(s => s.startsWith('.'))) throw new Error('not a note: ' + id);
   return abs;
 }
 
@@ -351,8 +360,8 @@ function apiGraph() {
 }
 
 function apiSave(id, content) {
-  const abs = resolveId(id);
-  if (!abs) throw new Error('bad id');
+  const abs = noteAbs(id);
+  if (typeof content !== 'string') throw new Error('no text');
   fs.writeFileSync(abs, content, 'utf8');
   buildIndex();
   return { ok: true, id };
@@ -363,8 +372,7 @@ function apiCreate(root, folder, name, type) {
   const safe = String(name || '').trim().replace(/[^\w\-а-яА-ЯёЁ ]/g, '').replace(/\s+/g, '_');
   if (!safe) throw new Error('empty name');
   const rel = root === 'skills' ? `${safe}/SKILL.md` : (folder ? `${folder}/${safe}.md` : `${safe}.md`);
-  const abs = resolveId(`${root}/${rel}`);
-  if (!abs) throw new Error('bad path');
+  const abs = noteAbs(`${root}/${rel}`);
   if (fs.existsSync(abs)) throw new Error('exists');
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   const today = new Date().toISOString().slice(0, 10);
@@ -377,8 +385,8 @@ function apiCreate(root, folder, name, type) {
 }
 
 function apiDelete(id) {
-  const abs = resolveId(id);
-  if (!abs || !fs.existsSync(abs)) throw new Error('not found');
+  const abs = noteAbs(id);
+  if (!fs.existsSync(abs)) throw new Error('not found');
   // не удаляем, а переносим в корзину внутри vault
   const trash = path.join(ROOTS.vault, '.trash');
   fs.mkdirSync(trash, { recursive: true });
@@ -389,8 +397,8 @@ function apiDelete(id) {
 }
 
 function apiRename(id, newName) {
-  const abs = resolveId(id);
-  if (!abs || !fs.existsSync(abs)) throw new Error('not found');
+  const abs = noteAbs(id);
+  if (!fs.existsSync(abs)) throw new Error('not found');
   const safe = String(newName || '').trim().replace(/[^\w\-а-яА-ЯёЁ ]/g, '').replace(/\s+/g, '_');
   if (!safe) throw new Error('empty name');
   const dest = path.join(path.dirname(abs), safe + '.md');
@@ -405,7 +413,8 @@ function apiRename(id, newName) {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    req.on('data', c => chunks.push(c));
+    let size = 0;
+    req.on('data', c => { size += c.length; if (size > 8e6) { reject(new Error('request too large')); req.destroy(); } else chunks.push(c); });
     req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch (e) { reject(e); } });
     req.on('error', reject);
   });
@@ -480,7 +489,8 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/file/')) {
       const abs = resolveId(decodeURIComponent(p.slice(6)));
       if (!abs || !fs.existsSync(abs) || fs.statSync(abs).isDirectory()) return send(res, 404, 'not found', 'text/plain');
-      return send(res, 200, fs.readFileSync(abs), MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream');
+      // sandbox: html и svg из памяти показываем, но без скриптов и без доступа к API
+      return send(res, 200, fs.readFileSync(abs), MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream', 'sandbox');
     }
     // статика
     let file = p === '/' ? '/index.html' : p;

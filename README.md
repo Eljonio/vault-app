@@ -14,7 +14,7 @@ Markdown notes, plus a small "facts" store and a prompt-time recall hook.
 | credential redaction on write and on recall | [`lib/redact.js`](lib/redact.js), [`scripts/recall-secret-sweep.js`](scripts/recall-secret-sweep.js) |
 | read-only verification of a fact against its source | [`lib/verify.js`](lib/verify.js) |
 | the guard that rejects requests sent by other sites through the browser | `guard()` in [`server.js`](server.js) |
-| what is tested | [`test/`](test) — 41 tests, `npm test`, throwaway vault, no network |
+| what is tested | [`test/`](test) — 42 tests, `npm test`, throwaway vault, no network |
 
 **Provenance.** Exported on 2026-11-20 from a private working copy. Real notes, facts and names (the tests use made-up ones) were removed, so the public history starts with the export.
 
