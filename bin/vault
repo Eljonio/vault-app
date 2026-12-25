@@ -22,6 +22,7 @@
 //   vault fact ref <id>               строка для вставки в заметку: {{fact:id}} [[FACTS#id]]
 //   vault fact rm <id> [why=…]        в архив (история остаётся)
 //   vault verify [id…] [--dry]        сверка с источником (ssh/git/http — только чтение) + список давно не сверенных
+//                                     по ssh — только на серверы из VAULT_SSH_HOSTS=имя,имя (без неё ни на какие)
 //   vault index --build               черновик короткого индекса MEMORY.next.md (≤ 10 КБ; MEMORY.md не трогает)
 'use strict';
 const { spawnSync } = require('child_process');

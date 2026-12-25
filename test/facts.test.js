@@ -47,11 +47,15 @@ test('id и поля валидируются', () => {
   assert.throws(() => facts.set('ok_id', { colour: 'red' }, { dir }), /неизвестное поле/);
   assert.throws(() => facts.set('ok_id', { state: 'maybe' }, { dir }), /state/);
   assert.throws(() => facts.set('ok_id', { ttl: '-1' }, { dir }), /ttl/);
-  const f = facts.set('ok_id', { state: '⛔', since: '20.10.2026 00:32', check: 'prod_version:0.1.62-crm' }, { dir });
+  const f = facts.set('ok_id', { state: '⛔', since: '20.10.2026 00:32', check: '{"kind":"file_grep","path":"~/app/package.json","pattern":"version","expect":"0.1.62-crm"}' }, { dir });
   assert.equal(f.state, 'blocked');
   assert.equal(f.since, '2026-10-20 00:32');
-  assert.equal(f.check.kind, 'ssh_grep');
+  assert.equal(f.check.kind, 'file_grep');
   assert.equal(f.check.expect, '0.1.62-crm');
+  // непонятную проверку не записываем: иначе о ней узнают только из vault verify
+  for (const check of ['prod_version:1.0', '{"kind":"rm_rf"}', '{"kind":"constructor"}', '{обрыв', '42'])
+    assert.throws(() => facts.set('ok_id', { check }, { dir }), /check: JSON/, check);
+  assert.equal(facts.set('ok_id', { check: 'none' }, { dir }).check, undefined);
 });
 
 test('normDate и guessState', () => {
@@ -78,6 +82,9 @@ test('stale: по сроку состояния, checked= задаёт дату 
   assert.ok(!stale.includes('fresh_one'));
   const f = facts.get('old_one', { dir });
   assert.ok(f.age >= 14 && f.ttlDays === 14, `wait — срок 14 дн (с 10.11), age ${f.age}`);
+  // сделанное и справка стареют медленно: месячный срок заваливал список тем, что и так верно
+  const ttl = state => facts.set('t_' + state, { state, status: 'x' }, { dir }).ttlDays;
+  assert.deepEqual([ttl('done'), ttl('info'), ttl('risk')], [180, 120, 2]);
 });
 
 test('archive прячет из списка, история остаётся; resolve нечёткий', () => {
@@ -106,6 +113,21 @@ test('файл: JSON читается обратно, FACTS.md с якорями
   assert.match(t, /\{\{fact:app_review\}\} ⟨⏳ на проверке · с 20\.10 · src скрин⟩/);
   assert.match(t, /\{\{fact:nope\}\} ⟨нет такого факта⟩/);
   assert.deepEqual(facts.refIds('a {{fact:x_y}} b {{fact:x_y}} {{fact:z1}}'), ['x_y', 'z1']);
+  facts.archive('app_review', 'приложение снято', { dir });
+  assert.match(facts.expandRefs('{{fact:app_review}}', { dir }), /⟨🗄 закрыто, в архиве с \d{4}-\d\d-\d\d: приложение снято⟩/);
+});
+
+test('statusWords: служебное слово вместо статуса — показываем начало значения', () => {
+  const w = facts.statusWords;
+  assert.equal(w({ status: 'оплачен до мая', value: 'счёт 12' }), 'оплачен до мая');
+  assert.equal(w({ state: 'done', status: 'done', value: '✅ домен оплачен до мая' }), 'домен оплачен до мая');
+  assert.equal(w({ state: 'wait', status: '' }), 'ждём');
+  assert.equal(w({ state: 'wait', status: 'wait' }), 'wait');
+  const long = w({ status: 'ok', value: 'слово '.repeat(60) });
+  assert.ok(long.length <= 140 && long.endsWith('слово…'), long);
+  const dir = tmpVault();
+  facts.set('domain', { status: 'done', value: 'оплачен до мая' }, { dir });
+  assert.match(facts.expandRefs('{{fact:domain}}', { dir }), /⟨✅ оплачен до мая⟩/);
 });
 
 test('lock: параллельные процессы не теряют записи', async () => {
