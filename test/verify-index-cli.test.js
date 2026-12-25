@@ -70,6 +70,15 @@ test('index --build: ≤ 10 КБ, блоки «Сейчас», столы, гл�
   assert.ok(!fs.existsSync(path.join(dir, 'MEMORY.md')), 'MEMORY.md не создаётся и не трогается');
 });
 
+test('loadCut: какие строки MEMORY.md Claude Code не загрузит (200 строк / 25 000 знаков)', () => {
+  const f = path.join(tmpDir('mi-'), 'MEMORY.md');
+  const put = lines => fs.writeFileSync(f, lines.join('\n') + '\n');
+  put(Array(200).fill('- строка')); assert.equal(memindex.loadCut(f), null);
+  put(Array(203).fill('- строка')); assert.deepEqual(memindex.loadCut(f), { from: 201, total: 203 });
+  put(Array(30).fill('я'.repeat(999))); assert.deepEqual(memindex.loadCut(f), { from: 26, total: 30 });
+  assert.equal(memindex.loadCut(f + '.нет'), null);
+});
+
 test('CLI: vault fact set/get/ls/log/ref/ok, секрет → код 1, без сервера', () => {
   const dir = tmpVault();
   const bin = path.join(__dirname, '..', 'bin', 'vault');

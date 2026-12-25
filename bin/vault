@@ -26,6 +26,7 @@
 //   vault index --build               черновик короткого индекса MEMORY.next.md (≤ 10 КБ; MEMORY.md не трогает)
 'use strict';
 const { spawnSync } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
@@ -33,7 +34,7 @@ const PORT = process.env.VAULT_PORT || 4040;
 const BASE = `http://127.0.0.1:${PORT}`;
 const CTL = path.join(__dirname, 'vaultctl');
 const ROOT_DIRS = { vault: process.env.VAULT_DIR || path.join(os.homedir(), 'claude-vault'), skills: process.env.SKILLS_DIR || path.join(os.homedir(), '.claude', 'skills') };
-const LIB = path.join(path.dirname(require('fs').realpathSync(__filename)), '..', 'lib');
+const LIB = path.join(path.dirname(fs.realpathSync(__filename)), '..', 'lib');
 const facts = () => require(path.join(LIB, 'facts.js'));
 
 async function api(p) {
@@ -50,6 +51,8 @@ async function ensureUp() {
 const fmtSize = b => b < 1024 ? b + 'B' : b < 1048576 ? (b / 1024).toFixed(b < 10240 ? 1 : 0) + 'K' : (b / 1048576).toFixed(1) + 'M';
 const ago = iso => { const s = (Date.now() - new Date(iso)) / 1000; if (s < 3600) return Math.max(1, s / 60 | 0) + 'м'; if (s < 86400) return (s / 3600 | 0) + 'ч'; if (s < 86400 * 30) return (s / 86400 | 0) + 'д'; return (s / 86400 / 30 | 0) + 'мес'; };
 const absPath = n => path.join(ROOT_DIRS[n.root], n.rel);
+// закрытые темы (closed/) и журналы дня (logs/) лежат ради истории, порядка от них не требуем
+const live = n => !(n.root === 'vault' && /^(closed|logs)\//.test(n.rel));
 const pad = (s, n) => String(s).padEnd(n).slice(0, n);
 const label = n => n.root === 'skills' ? 'skill:' + n.title : n.base;
 
@@ -70,7 +73,7 @@ const cmds = {
     const res = await api('/api/search?q=' + encodeURIComponent(q));
     if (!res.length) return console.log('Ничего не найдено');
     for (const r of res.slice(0, 25)) {
-      console.log(`\x1b[1m${label(r)}\x1b[0m  (${r.rel}, ${fmtSize(r.size)}, ${ago(r.mtime)} назад)`);
+      console.log(`\x1b[1m${label(r)}\x1b[0m  (${r.rel}, ${fmtSize(r.size)}, ${ago(r.mtime)} назад)${r.partial ? `  \x1b[2m[частично — нет: ${r.missing.join(', ')}]\x1b[0m` : ''}`);
       for (const s of r.snippets) console.log(`   :${s.line}  ${s.text.trim().slice(0, 160)}`);
     }
     if (res.length > 25) console.log(`… ещё ${res.length - 25}`);
@@ -117,7 +120,7 @@ const cmds = {
   },
   async issues() {
     const t = await api('/api/tree');
-    const N = t.notes;
+    const N = t.notes.filter(live);
     const grp = (title, arr, extra) => { if (!arr.length) return; console.log(`\n${title} (${arr.length}):`); arr.forEach(x => console.log('   ' + pad(label(x), 44) + (extra ? extra(x) : ''))); };
     // журналы (*_log) большие ПО ЗАМЫСЛУ — их не ругаем, они и есть хранилище истории
     grp('Слишком большие (>40K) — резать на «состояние» + «журнал»',
@@ -126,11 +129,19 @@ const cmds = {
     grp('Битые [[ссылки]]', N.filter(x => x.brokenCount && x.root === 'vault'), x => '✗' + x.brokenCount);
     grp('Одиночки (никто не ссылается)', N.filter(x => x.in === 0 && x.root === 'vault' && !x.base.startsWith('MEMORY')));
     grp('Без frontmatter', N.filter(x => !x.hasFm));
-    try { const st = facts().list('', { stale: true }); if (st.length) console.log(`\nФакты, не сверявшиеся дольше срока (${st.length}): ${st.map(f => f.id).join(', ')}\n   → vault verify / vault fact ok <id>`); } catch {}
+    const cut = require(path.join(LIB, 'memindex.js')).loadCut(path.join(ROOT_DIRS.vault, 'MEMORY.md'));
+    if (cut) console.log(`\nMEMORY.md не влезает в загрузку: Claude не видит строки ${cut.from}–${cut.total} (${cut.total - cut.from + 1} шт.)`);
+    try {
+      const st = facts().list('', { stale: true }).sort((a, b) => b.age - a.age);
+      if (st.length) console.log(`\nФакты, не сверявшиеся дольше срока (${st.length}), самые старые:`);
+      for (const f of st.slice(0, 12)) console.log(`   ${f.icon} ${pad(f.id, 30)} ${String(f.age === Infinity ? '?' : f.age).padStart(3)} дн  ${(f.status || '').slice(0, 60)}`);
+      if (st.length) console.log('   → vault verify · vault fact ok <id> · vault fact set <id> status=… · все: vault fact ls --stale');
+    } catch {}
   },
   async lint() {
     const t = await api('/api/tree');
-    const N = t.notes.filter(n => n.root === 'vault');
+    const N = t.notes.filter(n => n.root === 'vault' && live(n));
+    const index = n => ['FACTS', 'MEMORY'].includes(n.base); // список фактов и индекс — не заметки-состояния
     const say = (title, arr, fmt) => { if (!arr.length) return 0; console.log(`\n${title} (${arr.length}):`); arr.forEach(x => console.log('   ' + fmt(x))); return arr.length; };
     let bad = 0;
     // пара «состояние ↔ журнал» определяется ССЫЛКОЙ, а не совпадением имён:
@@ -139,15 +150,16 @@ const cmds = {
     for (const n of N) if (n.base.endsWith('_log') && n.in > 0) paired.add(n.base);
     // 1) состояние разбухло
     bad += say('Заметка-состояние разбухла (>15K токенов) — выкинь отработанное',
-      N.filter(n => !n.base.endsWith('_log') && n.size / 2.2 > 15000).sort((a, b) => b.size - a.size),
+      N.filter(n => !n.base.endsWith('_log') && !index(n) && n.size / 2.2 > 15000).sort((a, b) => b.size - a.size),
       x => `${pad(label(x), 40)} ~${Math.round(x.size / 2200)}K токенов`);
     // 2) в «состоянии» появились датированные заголовки — писали не туда
     // 2) журнал, на который никто не ссылается — потеряется
     bad += say('Журнал, на который никто не ссылается — из него нет обратной дороги',
       N.filter(n => n.base.endsWith('_log') && !paired.has(n.base)), x => label(x));
     // 4) забыта дата обновления
-    const nodate = N.filter(n => n.size > 1500 && !n.hasDate);
-    if (nodate.length) console.log(`\nБез строки «Последнее обновление»: ${nodate.length} заметок — непонятно, актуальны ли.\n   ${nodate.slice(0,6).map(label).join(', ')}${nodate.length>6?', …':''}\n   Список целиком: vault lint --dates`);
+    const dated = n => n.hasDate || /20\d\d-\d\d-\d\d|\b\d\d\.\d\d\b/.test(fs.readFileSync(absPath(n), 'utf8'));
+    const nodate = N.filter(n => n.size > 1500 && !index(n) && !dated(n));
+    if (nodate.length) console.log(`\nБез единой даты в тексте: ${nodate.length} заметок — непонятно, актуальны ли.\n   ${nodate.slice(0,6).map(label).join(', ')}${nodate.length>6?', …':''}\n   Список целиком: vault lint --dates`);
     if (process.argv.includes('--dates')) nodate.forEach(x => console.log('   ' + label(x)));
     if (!bad) console.log('Дисциплина соблюдена: разбухших состояний нет, записи лежат по местам, даты на месте.');
     else console.log(`\nВсего замечаний: ${bad}.`);
@@ -167,7 +179,7 @@ const cmds = {
   async path(args) { const n = await findNote(args[0] || ''); console.log(absPath(n)); },
 };
 function usage() {
-  console.log(require('fs').readFileSync(__filename, 'utf8').split('\n').filter(l => l.startsWith('//   ')).map(l => l.slice(5)).join('\n'));
+  console.log(fs.readFileSync(__filename, 'utf8').split('\n').filter(l => l.startsWith('//   ')).map(l => l.slice(5)).join('\n'));
 }
 Object.assign(cmds, require(path.join(LIB, 'cli-facts.js')));
 (async () => {
