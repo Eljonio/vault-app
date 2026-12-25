@@ -412,9 +412,12 @@ function apiSearch(q, limit = 60) {
   }
   full.sort((a, b) => b.score - a.score);
   partial.sort((a, b) => b.score - a.score);
+  // журналы дня (logs/) — что говорили, а не что сейчас правда: они после заметок и только с полным совпадением
+  const isLog = r => r.root === 'vault' && r.rel.startsWith('logs/');
+  const notes = full.filter(r => !isLog(r));
   // частичные — только если полных мало, и всегда ниже полных
-  const results = full.length >= 5 ? full : full.concat(partial.slice(0, Math.max(0, 15 - full.length)));
-  return results.slice(0, limit);
+  const extra = notes.length >= 5 ? [] : partial.filter(r => !isLog(r)).slice(0, Math.max(0, 15 - notes.length));
+  return [...notes, ...extra, ...full.filter(isLog)].slice(0, limit);
 }
 
 function apiGraph() {

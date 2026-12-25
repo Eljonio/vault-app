@@ -112,6 +112,16 @@ test('GET /api/search: формы слов, синонимы и частичны
   assert.deepEqual(hit.missing, ['марсоход']);
 });
 
+test('поиск: журнал дня — после заметок, даже если совпал полнее', async () => {
+  const log = path.join(dir, 'logs', '2026-12', '2026-12-24.md');
+  fs.mkdirSync(path.dirname(log), { recursive: true });
+  fs.writeFileSync(log, '# Журнал\n\n### 10:00 · доставка, водитель и марсоход\n');
+  await j('/api/rebuild');
+  const bases = (await j('/api/search?q=' + encodeURIComponent('доставка марсоход'))).body.map(r => r.base);
+  assert.equal(bases[0], 'project_delivery_test');
+  assert.equal(bases.at(-1), '2026-12-24');
+});
+
 test('поиск: вместо строк из FACTS.md — сами факты с id', async () => {
   const hit = (await j('/api/search?q=' + encodeURIComponent('долг хостинга'))).body.find(r => r.base === 'FACTS');
   assert.match(hit.snippets[0].text, /^⛔ hosting_debt — не оплачен$/);

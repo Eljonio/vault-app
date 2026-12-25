@@ -1,0 +1,52 @@
+#!/usr/bin/env node
+// action-log — журнал дня: о чём просили, как Claude это понял, что делал по порядку и чем кончилось.
+//
+//   action-log [ГГГГ-ММ-ДД]    собрать журнал за день (без даты — за сегодня) в <память>/logs и показать, где он лежит
+//   action-log --hook          для хука Stop: то же после каждого ответа, в фоне — чат не ждёт
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+const lib = path.join(path.dirname(fs.realpathSync(__filename)), '..', 'lib');
+const H = require(path.join(lib, 'hook.js'));
+const { isoLocal } = require(path.join(lib, 'facts.js'));
+const VAULT = process.env.VAULT_DIR || path.join(os.homedir(), 'claude-vault');
+const CHATS = process.env.CHATS_DIR || path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
+
+const list = dir => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } }; // чатов ещё не было
+function build(day) {
+  const from = new Date(`${day}T00:00:00`).getTime(), files = [];
+  for (const d of list(CHATS)) {
+    const dir = path.join(CHATS, d.name);
+    for (const f of list(dir)) if (f.isFile() && f.name.endsWith('.jsonl') && fs.statSync(path.join(dir, f.name)).mtimeMs >= from) files.push(path.join(dir, f.name));
+  }
+  const text = require(path.join(lib, 'actions.js')).dayLog(day, files);
+  if (!text) return '';
+  if (!fs.existsSync(VAULT)) throw new Error(`нет папки памяти ${VAULT}`);
+  const out = path.join(VAULT, 'logs', day.slice(0, 7), `${day}.md`), tmp = `${out}.${process.pid}.tmp`;
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(tmp, text, { mode: 0o600 });
+  fs.renameSync(tmp, out);
+  return out;
+}
+
+const arg = process.argv[2];
+if (arg === '--hook') {
+  spawn(process.execPath, [fs.realpathSync(__filename)], { detached: true, windowsHide: true, stdio: 'ignore' }).unref();
+} else if (arg && !/^\d{4}-\d\d-\d\d$/.test(arg)) {
+  console.error('action-log: день пишется так: 2026-12-25');
+  process.exitCode = 1;
+} else {
+  try {
+    try { os.setPriority(10); } catch {} // разбор больших чатов не должен мешать работе
+    const now = new Date(), day = arg || isoLocal(now).slice(0, 10);
+    // ответ на вечернюю просьбу приходит и после полуночи: до шести утра обновляем и вчерашний день
+    if (!arg && now.getHours() < 6) build(isoLocal(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)).slice(0, 10));
+    console.log(build(day) || `за ${day} записей нет`);
+    H.worked('actions');
+  } catch (e) {
+    console.error('action-log:', H.failed('actions', 'журнал дня не записался', e));
+    process.exitCode = 1;
+  }
+}
