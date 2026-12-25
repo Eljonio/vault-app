@@ -2,6 +2,7 @@
 node_modules/
 
 # runtime
+__pycache__/
 server.log
 *.log
 *.pid
