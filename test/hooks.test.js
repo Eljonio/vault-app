@@ -74,3 +74,33 @@ test('своя служебная папка у каждого порта: пр�
   for (const VAULT_PORT of ['4040', port]) spawnSync(path.join(BIN, 'vaultctl'), ['help'], { env: { ...env, VAULT_RUN_DIR: '', XDG_RUNTIME_DIR: base, VAULT_PORT } });
   assert.deepEqual(fs.readdirSync(base).sort(), ['vault-app', 'vault-app-' + port]);
 });
+
+test('examples/settings.json: каждый хук отвечает на поддельный ввод', async () => {
+  const root = path.join(__dirname, '..'), tmp = tmpDir('vex-'), now = new Date().toISOString();
+  const { hooks } = JSON.parse(fs.readFileSync(path.join(root, 'examples', 'settings.json'), 'utf8'));
+  const chat = path.join(tmp, 'chats', '-demo', 'demo0000.jsonl');
+  fs.mkdirSync(path.dirname(chat), { recursive: true });
+  fs.writeFileSync(chat, [
+    { type: 'user', timestamp: now, message: { role: 'user', content: 'оплати домен' } },
+    { type: 'assistant', timestamp: now, message: { model: 'claude-opus-5-6', content: [{ type: 'text', text: 'Оплачен до мая.' }], usage: { input_tokens: 304000, output_tokens: 10 } } },
+  ].map(o => JSON.stringify(o)).join('\n') + '\n');
+  // настройки сжатия — по умолчанию, что бы ни стояло у того, кто запускает
+  const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(CLAUDE_|DISABLE_)/.test(k)));
+  Object.assign(clean, { CLAUDE_CONFIG_DIR: tmp, CHATS_DIR: path.join(tmp, 'chats') });
+  const fire = event => hooks[event].flatMap(g => g.hooks).map(h => {
+    const input = JSON.stringify({ session_id: 'demo', transcript_path: chat, hook_event_name: event, prompt: 'что по мобилке' });
+    const r = spawnSync(h.command.replace('/path/to/vault-app', root), { shell: true, input, env: clean, encoding: 'utf8' });
+    assert.equal(r.status, 0, `${event}: ${r.stderr}`);
+    return r.stdout;
+  }).join('');
+  assert.equal(fire('SessionStart'), '');
+  const prompt = fire('UserPromptSubmit');
+  assert.match(prompt, /desk_mobile/);
+  assert.match(prompt, /304 из 367 тыс\./);
+  assert.equal(fire('PostToolBatch'), '', 'второй раз о том же пороге не говорит');
+  fire('Stop');
+  const journal = () => fs.readdirSync(dir, { recursive: true }).map(String).find(f => /^logs.*\.md$/.test(f));
+  for (let i = 0; i < 100 && !journal(); i++) await new Promise(r => setTimeout(r, 100));
+  assert.match(fs.readFileSync(path.join(dir, journal()), 'utf8'), /оплати домен[^]*Оплачен до мая\./);
+  fire('SessionEnd');
+});

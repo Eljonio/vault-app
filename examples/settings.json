@@ -1,0 +1,22 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "\"/path/to/vault-app/bin/vaultctl\" hook-start", "timeout": 20 }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "\"/path/to/vault-app/bin/vaultctl\" hook-stop", "timeout": 10 }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [
+        { "type": "command", "command": "\"/path/to/vault-app/bin/vault-recall\" --hook", "timeout": 5 },
+        { "type": "command", "command": "\"/path/to/vault-app/bin/compact-guard\"", "timeout": 5 }
+      ] }
+    ],
+    "PostToolBatch": [
+      { "hooks": [{ "type": "command", "command": "\"/path/to/vault-app/bin/compact-guard\"", "timeout": 5 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "\"/path/to/vault-app/bin/action-log\" --hook", "timeout": 5 }] }
+    ]
+  }
+}

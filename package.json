@@ -7,7 +7,8 @@
     "vault": "bin/vault",
     "vault-recall": "bin/vault-recall",
     "vaultctl": "bin/vaultctl",
-    "vault-commit": "bin/vault-commit"
+    "vault-commit": "bin/vault-commit",
+    "action-log": "bin/action-log"
   },
   "scripts": {
     "start": "node server.js",
