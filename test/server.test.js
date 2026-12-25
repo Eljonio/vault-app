@@ -15,6 +15,11 @@ let srv, dir;
 test.before(async () => {
   dir = tmpVault();
   seed(facts, dir);
+  // поиск по формам слов и синонимам
+  fs.mkdirSync(path.join(dir, 'project'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'project', 'project_delivery_test.md'), '---\nname: project_delivery_test\ndescription: логистика\n---\n\nПлан доставки: 3 водителя в день.\n');
+  fs.mkdirSync(path.join(dir, 'facts'), { recursive: true });
+  fs.appendFileSync(path.join(dir, 'facts', 'synonyms.md'), '\n- курьер, курьеры, водитель → project_delivery_test\n');
   const skills = tmpDir('vs-');
   srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, VAULT_DIR: dir, SKILLS_DIR: skills, VAULT_PORT: String(PORT), VAULT_AUTOEXIT: '' }, stdio: 'ignore' });
   for (let i = 0; i < 50; i++) { try { await fetch(BASE + '/api/tree'); return; } catch { await new Promise(r => setTimeout(r, 100)); } }
@@ -92,6 +97,16 @@ test('POST /api/fact: правка из веба пишет историю с «
   r = await post('/api/fact', { id: 'ad_prepay', archive: true, why: 'потрачено' });
   assert.ok(r.body.archived);
   assert.equal((await j('/api/facts')).body.facts.length, 10);
+});
+
+test('GET /api/search: формы слов, синонимы и частичные совпадения', async () => {
+  let { body } = await j('/api/search?q=' + encodeURIComponent('доставка курьеры'));
+  assert.equal(body[0].base, 'project_delivery_test', '«доставка» находит «доставки», «курьеры» — «водитель» из словаря');
+  assert.ok(!body[0].partial);
+  ({ body } = await j('/api/search?q=' + encodeURIComponent('доставка марсоход')));
+  const hit = body.find(r => r.base === 'project_delivery_test');
+  assert.ok(hit && hit.partial, 'нет одного слова из двух — показать как частичное');
+  assert.deepEqual(hit.missing, ['марсоход']);
 });
 
 test('через веб пишутся только заметки: .git, скрипты и служебные папки закрыты; скрипты в заметках не выполняются', async () => {

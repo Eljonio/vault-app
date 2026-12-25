@@ -278,18 +278,51 @@ function apiNote(id) {
   };
 }
 
+// --- формы слов и синонимы: «доставка» находит «доставки/доставить», «курьер» — «водитель» из facts/synonyms.md ---
+const recallLib = require('./lib/recall');
+const lowE = s => String(s || '').toLowerCase().replace(/ё/g, 'е');
+let SYN = { mtime: 0, groups: [] };
+function synonymGroups() {
+  const p = path.join(ROOTS.vault, 'facts', 'synonyms.md');
+  try {
+    const st = fs.statSync(p);
+    if (st.mtimeMs !== SYN.mtime) SYN = { mtime: st.mtimeMs, groups: recallLib.parseSynonyms(fs.readFileSync(p, 'utf8')) };
+  } catch { SYN = { mtime: 0, groups: [] }; }
+  return SYN.groups;
+}
+// иглы для одного слова запроса: само слово, его основа, короткий корень для длинных русских слов, однословные синонимы
+function needlesFor(term) {
+  const t = lowE(term);
+  const out = new Set([t]);
+  const s = recallLib.stem(t);
+  if (s.length >= 4) out.add(s);
+  if (/^[а-яәғқңөұүһі]+$/.test(t) && t.length >= 7) out.add(t.slice(0, Math.max(5, t.length - 3)));
+  for (const g of synonymGroups()) {
+    const hit = g.seqs.some(seq => seq.length === 1 && (seq[0] === s || recallLib.sim(seq[0], s) >= 0.8));
+    if (!hit) continue;
+    for (const seq of g.seqs) if (seq.length === 1 && seq[0].length >= 4) out.add(seq[0]);
+  }
+  return [...out];
+}
+const hasAny = (low, needles) => needles.some(nd => low.includes(nd));
+
 function apiSearch(q, limit = 60) {
   q = (q || '').trim();
   if (!q) return [];
-  const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-  const results = [];
+  const terms = lowE(q).split(/\s+/).filter(Boolean);
+  const needles = terms.map(needlesFor);
+  const full = [], partial = [];
   for (const n of INDEX.notes) {
     let text;
     try { text = fs.readFileSync(n.abs, 'utf8'); } catch { continue; }
-    const low = text.toLowerCase();
-    const titleLow = (n.title + ' ' + n.description).toLowerCase();
-    // AND: каждое слово должно быть в файле (или в заголовке/описании)
-    if (!terms.every(t => low.includes(t) || titleLow.includes(t))) continue;
+    const low = lowE(text);
+    const titleLow = lowE(n.title + ' ' + n.description);
+    // AND по словам (у слова — любая из его форм/синонимов); если всех нет — кандидат в частичные
+    const found = needles.map(nd => hasAny(low, nd) || hasAny(titleLow, nd));
+    const nFound = found.filter(Boolean).length;
+    if (!nFound) continue;
+    const isFull = nFound === terms.length;
+    if (!isFull && (terms.length < 2 || nFound < Math.ceil(terms.length / 2))) continue;
 
     // Ранг считаем по СТРОКАМ, а не по числу вхождений в файле: иначе побеждает
     // самый большой файл просто потому, что он большой.
@@ -297,9 +330,9 @@ function apiSearch(q, limit = 60) {
     const hits = [];            // строки с несколькими словами запроса
     let bestOnLine = 0;
     for (let i = 0; i < lines.length; i++) {
-      const ll = lines[i].toLowerCase();
+      const ll = lowE(lines[i]);
       let k = 0;
-      for (const t of terms) if (ll.includes(t)) k++;
+      for (const nd of needles) if (hasAny(ll, nd)) k++;
       if (k >= 2 || (terms.length === 1 && k === 1)) {
         hits.push({ line: i + 1, text: lines[i].trim().slice(0, 220), k });
         if (k > bestOnLine) bestOnLine = k;
@@ -310,9 +343,9 @@ function apiSearch(q, limit = 60) {
     // Близость: где слова запроса стоят кучнее, там и смысл. Ищем самое узкое окно строк,
     // внутри которого встретились ВСЕ слова. Без этого «слова есть где-то в файле» побеждает
     // размером файла, а не смыслом.
-    const pos = terms.map(t => {
+    const pos = needles.map(nd => {
       const ls = [];
-      for (let i = 0; i < lines.length; i++) if (lines[i].toLowerCase().includes(t)) ls.push(i);
+      for (let i = 0; i < lines.length; i++) if (hasAny(lowE(lines[i]), nd)) ls.push(i);
       return ls;
     });
     let window = Infinity;
@@ -336,7 +369,7 @@ function apiSearch(q, limit = 60) {
     if (bestOnLine === terms.length) score += 1000;   // все слова в одной строке — прямое попадание
     score += bestOnLine * 100;
     score += Math.min(hits.length, 10) * 5;
-    for (const t of terms) if (titleLow.includes(t)) score += 60;   // имя и описание весят много
+    for (const nd of needles) if (hasAny(titleLow, nd)) score += 60;   // имя и описание весят много
     if (window < Infinity) score += Math.round(300 / (1 + window));  // чем кучнее, тем выше
 
     // сниппеты: сначала строки с бОльшим числом совпавших слов
@@ -346,9 +379,13 @@ function apiSearch(q, limit = 60) {
       const anchors = pos.map(ls => ls.length ? ls[0] : -1).filter(i => i >= 0).sort((a, b) => a - b);
       for (const i of anchors.slice(0, 3)) snippets.push({ line: i + 1, text: lines[i].trim().slice(0, 220), k: 1 });
     }
-    results.push({ ...publicNote(n), score, window: window === Infinity ? null : window, snippets });
+    const missing = terms.filter((t, i) => !found[i]);
+    (isFull ? full : partial).push({ ...publicNote(n), score, window: window === Infinity ? null : window, snippets, ...(isFull ? {} : { partial: true, missing }) });
   }
-  results.sort((a, b) => b.score - a.score);
+  full.sort((a, b) => b.score - a.score);
+  partial.sort((a, b) => b.score - a.score);
+  // частичные — только если полных мало, и всегда ниже полных
+  const results = full.length >= 5 ? full : full.concat(partial.slice(0, Math.max(0, 15 - full.length)));
   return results.slice(0, limit);
 }
 
