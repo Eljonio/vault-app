@@ -67,3 +67,10 @@ test('битый facts.json: сообщение проходит, причина
   say('что по мобилке');
   assert.equal(ctl('hook-start').stdout, '');
 });
+
+test('своя служебная папка у каждого порта: пробная копия не гасит основной сервер', () => {
+  const base = tmpDir('vrun-');
+  // help: папка создаётся, а сервер на этом порту не трогается
+  for (const VAULT_PORT of ['4040', port]) spawnSync(path.join(BIN, 'vaultctl'), ['help'], { env: { ...env, VAULT_RUN_DIR: '', XDG_RUNTIME_DIR: base, VAULT_PORT } });
+  assert.deepEqual(fs.readdirSync(base).sort(), ['vault-app', 'vault-app-' + port]);
+});

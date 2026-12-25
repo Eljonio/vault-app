@@ -10,7 +10,9 @@ set -u
 APP_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"  # readlink: работает и через симлинк ~/bin/vaultctl
 VAULT="${VAULT_DIR:-$HOME/claude-vault}"
 PORT="${VAULT_PORT:-4040}"
-RUN_DIR="${VAULT_RUN_DIR:-${XDG_RUNTIME_DIR:-/tmp}/vault-app}"
+# у копии на другом порту папка своя: иначе `vaultctl kill` пробной копии гасит настоящий сервер (то же правило в server.js)
+NAME=vault-app; [[ "$PORT" == 4040 ]] || NAME="vault-app-$PORT"
+RUN_DIR="${VAULT_RUN_DIR:-${XDG_RUNTIME_DIR:-/tmp}/$NAME}"
 PID_FILE="$RUN_DIR/server.pid"
 SESS_DIR="$RUN_DIR/sessions"
 LOG="${VAULT_LOG:-$APP_DIR/server.log}"

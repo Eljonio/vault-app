@@ -543,7 +543,8 @@ const server = http.createServer(async (req, res) => {
 });
 
 // ---------- авто-выход: если не осталось живых сессий Claude (маркеры пишет bin/vaultctl) ----------
-const RUN_DIR = process.env.VAULT_RUN_DIR || path.join(process.env.XDG_RUNTIME_DIR || '/tmp', 'vault-app');
+// у копии на другом порту папка своя, то же правило в bin/vaultctl
+const RUN_DIR = process.env.VAULT_RUN_DIR || path.join(process.env.XDG_RUNTIME_DIR || '/tmp', PORT === 4040 ? 'vault-app' : `vault-app-${PORT}`);
 const SESS_DIR = path.join(RUN_DIR, 'sessions');
 if (process.env.VAULT_AUTOEXIT === '1') {
   const GRACE = Number(process.env.VAULT_AUTOEXIT_GRACE_MS || 60000); // не гаснуть первую минуту после старта
