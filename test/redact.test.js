@@ -32,6 +32,24 @@ test('redact: учётные данные → [скрыто], обычный т�
   assert.equal(hasCredential('пароль от кабинета'), false);
 });
 
+test('redact: пароль виден не должен быть ни в каком виде записи', () => {
+  const P = 'Qwerty-12';
+  for (const t of [`- **Пароль:** ${P}`, `**Пароль:** \`${P}\``, `**Пароль** — \`${P}\``, `Password: **${P}**`, `| Пароль | ${P} |`,
+    `| Сервис | Логин | Пароль |\n|---|---|---|\n| сайт | admin | ${P} |`, `пароль от кабинета: ${P}`, `пароль Wi-Fi: **\`${P}\`**`, `пароль от роутера — ${P}`,
+    `логин/пароль: admin / ${P}`, `логин и пароль admin ${P}`, `логин пароль ${P}`, `логин/пароль ${P}`, `DB_PASSWORD=${P}`, `export WA_TOKEN='${P}'`,
+    `{"password": "${P}"}`, `'password': '${P}',`, `https://bob:${P}@host.example/x`, `прокси bob:${P}@1.2.3.4:8000`, `echo '${P}' | sudo -S ls`,
+    `sshpass -p ${P} ssh host`, `**Token:** ${P}`])
+    assert.ok(!redact(t).includes(P), `${t} → ${redact(t)}`);
+  // разметка вокруг значения и строка заголовка таблицы целы
+  assert.equal(redact(`**Пароль:** \`${P}\`, дальше`), '**Пароль:** `[скрыто]`, дальше');
+  assert.equal(redact(`| Логин | Пароль |\n|---|---|\n| admin | ${P} |`), '| Логин | Пароль |\n|---|---|\n| [скрыто] | [скрыто] |');
+  // безобидное не прячем: иначе журнал нечитаем и чистку хочется выключить
+  for (const t of ['слово «пароль» в тексте', '| Код | Назначение |', 'логин и пароль от сайта, потом', 'пароль от кабинета: https://site.example/kabinet',
+    'пароль для входа: в сейфе', 'пароль лежит в заметке reference_x', 'MAX_TOKENS=4096', 'Хуки Claude Code: `PostToolUse`', 'Claude Code 2.1.354',
+    'папка `code/film.py`, дальше', '`sec show/passwd`; дальше', 'логин через Google'])
+    assert.equal(redact(t), t, t);
+});
+
 test('recall: описание с паролем не показывается, факты чистятся, кэш без секретов', () => {
   const dir = tmpVault();
   seed(facts, dir);
@@ -63,4 +81,11 @@ test('bin/redact: прячет токен, номер и закрытый клю
   const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'redact')], { input: input.join('\n'), encoding: 'utf8' });
   assert.deepEqual(r.stdout.split('\n'), ['токен бота [скрыто]', 'номер [скрыто: 12 цифр] и телефон +123456789012',
     '[скрыто]', '[скрыто]', '[скрыто]', '[скрыто]', 'обычная строка, цена 1500', '']);
+});
+
+test('bin/redact: столбец «Пароль» в таблице закрыт, хотя вход читается построчно', () => {
+  const out = spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'redact')], { encoding: 'utf8', input: '| Сервис | Пароль |\n|---|---|\n| почта | Qwerty-12 |\n\nпосле таблицы' }).stdout;
+  assert.ok(!out.includes('Qwerty-12'), out);
+  assert.equal(out.split('\n').length, 5);
+  assert.ok(out.includes('| почта |') && out.includes('после таблицы'), out);
 });

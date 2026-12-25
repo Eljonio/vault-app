@@ -2,7 +2,7 @@
 // redact < вход > выход — фильтр для скриптов, которые выносят переписку или журналы в файл: пароли, токены, ключи и
 // длинные номера заменяет на [скрыто]. Правила те же, что у подсказок из памяти (lib/redact.js), число строк не меняется.
 'use strict';
-const { redact, HIDE } = require('../lib/redact');
+const { redact, tables, HIDE } = require('../lib/redact');
 
 // закрытый ключ занимает много строк, а правила работают построчно — прячем его целиком
 const KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
@@ -11,6 +11,6 @@ const NUMBER = /(?<![\d+])\d{12}(?!\d)/g;
 
 let text = '';
 process.stdin.setEncoding('utf8').on('data', d => { text += d; }).on('end', () => {
-  const lines = text.replace(KEY, m => m.replace(/.+/g, HIDE)).split('\n');
+  const lines = tables(text.replace(KEY, m => m.replace(/.+/g, HIDE))).split('\n');
   process.stdout.write(lines.map(l => redact(l).replace(NUMBER, '[скрыто: 12 цифр]')).join('\n'));
 });
