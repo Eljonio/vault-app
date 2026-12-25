@@ -1,0 +1,35 @@
+#!/usr/bin/env node
+// compact-guard — хук UserPromptSubmit и PostToolBatch: предупреждает до автосжатия чата, один раз на каждый порог.
+// Пользователь видит строку в терминале, Claude узнаёт, что пора записать несохранённое. Пороги и тексты: lib/compact.js
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const lib = path.join(path.dirname(fs.realpathSync(__filename)), '..', 'lib');
+const H = require(path.join(lib, 'hook.js'));
+const { limits, level, chatSize, message } = require(path.join(lib, 'compact.js'));
+
+const DIR = path.join(H.stateDir(), 'compact'); // о каком пороге уже сказано: файл на сессию
+const SETTINGS = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json');
+const readJson = p => { try { return JSON.parse(fs.readFileSync(p, 'utf8')) || {}; } catch { return {}; } };
+
+function main(input) {
+  if (input.agent_id || !input.transcript_path || !fs.existsSync(input.transcript_path)) return; // у субагента свой чат
+  const chat = chatSize(input.transcript_path);
+  const lim = limits({ ...chat, settings: readJson(SETTINGS), env: process.env });
+  const now = level(chat.tokens, lim);
+  const mark = path.join(DIR, path.basename(String(input.session_id)));
+  const said = fs.existsSync(mark) ? +fs.readFileSync(mark, 'utf8') : 0;
+  if (!now) return said && fs.rmSync(mark, { force: true }); // чат сжали: следующий круг предупреждает заново
+  if (now <= said) return;
+  fs.mkdirSync(DIR, { recursive: true });
+  for (const f of fs.readdirSync(DIR)) if (Date.now() - fs.statSync(path.join(DIR, f)).mtimeMs > 30 * 864e5) fs.rmSync(path.join(DIR, f), { force: true });
+  fs.writeFileSync(mark, String(now));
+  const m = message(now, chat.tokens, lim);
+  console.log(JSON.stringify({ systemMessage: m.user, hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: m.claude } }));
+}
+
+H.readStdin().then(text => {
+  try { main(JSON.parse(text)); H.worked('compact'); }
+  catch (e) { H.failed('compact', 'предупреждение о сжатии чата не работает', e); }
+});
