@@ -56,3 +56,11 @@ test('recall: описание с паролем не показывается, 
   assert.match(r.stdout, /утечек в выводе: 0/);
   assert.match(r.stdout, /утекло бы значений [1-9]/, 'контроль: проверка не пустая');
 });
+
+test('bin/redact: прячет токен, номер и закрытый ключ, обычный текст не трогает, число строк то же', () => {
+  const key = ['-----BEGIN ' + 'PRIVATE KEY-----', 'AbCd1234'.repeat(8), 'Zz9=', '-----END ' + 'PRIVATE KEY-----'];
+  const input = ['токен бота ' + FAKE.telegram, 'номер 123456789012 и телефон +123456789012', ...key, 'обычная строка, цена 1500', ''];
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'redact')], { input: input.join('\n'), encoding: 'utf8' });
+  assert.deepEqual(r.stdout.split('\n'), ['токен бота [скрыто]', 'номер [скрыто: 12 цифр] и телефон +123456789012',
+    '[скрыто]', '[скрыто]', '[скрыто]', '[скрыто]', 'обычная строка, цена 1500', '']);
+});
