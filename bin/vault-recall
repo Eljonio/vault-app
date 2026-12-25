@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// vault-recall — подкладка из памяти по фразе: 3–5 фактов и заметок-столов, ≤ 1 КБ, без сети и без LLM.
+// vault-recall — подкладка из памяти по фразе: до 4 фактов и заметок-столов, ≤ 1 КБ, и до двух подходящих навыков.
+// Без сети и без LLM.
 //
 //   vault-recall "че по деплою"      печать подкладки (пусто — значит, ничего уверенного не нашлось)
 //   vault-recall --hook               для хука UserPromptSubmit: JSON {"prompt": …} на stdin; сбой чату не мешает → exit 0
-//   vault-recall --why "фраза"        с очками и сработавшими понятиями (отладка словаря facts/synonyms.md)
+//   vault-recall --why "фраза"        с очками и сработавшими понятиями (отладка facts/synonyms.md и facts/skill_words.md)
 //   vault-recall --json "фраза"       машинный вывод
 'use strict';
 const path = require('path');
@@ -19,16 +20,20 @@ function main(text) {
   // не слова пользователя: слэш-команды, !-команды и служебные сообщения (<task-notification> от субагента и т.п.)
   if (!text || /^(\/|!|<(?!pasted_content))/.test(text)) return false;
   const { recall, format } = require(path.join(lib, 'recall.js'));
-  const res = recall(text.slice(0, 600));
+  const { findSkills, skillLines } = require(path.join(lib, 'skills.js'));
+  text = text.slice(0, 600);
+  const res = recall(text), skills = findSkills(text);
   if (asJson) {
-    console.log(JSON.stringify({ units: res.units, items: res.items.map(r => ({ kind: r.doc.kind, id: r.doc.id, score: +r.score.toFixed(2), why: r.why })), near: res.near }));
+    console.log(JSON.stringify({ units: res.units, items: res.items.map(r => ({ kind: r.doc.kind, id: r.doc.id, score: +r.score.toFixed(2), why: r.why })), near: res.near, skills: skills.map(r => r.doc.id) }));
     return true;
   }
   if (why) {
     console.log('понятия/слова: ' + res.units.join(' | '));
-    for (const r of res.items) console.log(`  ${r.score.toFixed(2).padStart(6)}  ${r.doc.kind === 'fact' ? 'факт   ' : 'заметка'} ${r.doc.id}  ← ${r.why.join(', ')}`);
+    const line = (r, kind) => console.log(`  ${r.score.toFixed(2).padStart(6)}  ${kind} ${r.doc.id}  ← ${r.why.join(', ')}`);
+    for (const r of res.items) line(r, r.doc.kind === 'fact' ? 'факт   ' : 'заметка');
+    for (const r of skills) line(r, 'навык  ');
   }
-  const out = format(res);
+  const out = [format(res), skillLines(skills)].filter(Boolean).join('\n');
   if (out) console.log(out);
   return true;
 }
