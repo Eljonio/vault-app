@@ -9,14 +9,16 @@ Markdown notes, plus a small "facts" store and a prompt-time recall hook.
 
 | to check | open |
 |---|---|
-| retrieval at prompt time: stemming, synonyms, IDF scoring, boost for notes that several facts point to | [`lib/recall.js`](lib/recall.js) |
+| retrieval at prompt time: stemming, synonyms, IDF scoring, evidence that the topic is the right one, linked notes | [`lib/recall.js`](lib/recall.js), [`lib/skills.js`](lib/skills.js) |
 | the facts store: lock file, atomic write, history, TTL, state guessed from the status text | [`lib/facts.js`](lib/facts.js) |
 | credential redaction on write and on recall | [`lib/redact.js`](lib/redact.js), [`scripts/recall-secret-sweep.js`](scripts/recall-secret-sweep.js) |
 | read-only verification of a fact against its source | [`lib/verify.js`](lib/verify.js) |
 | the guard that rejects requests sent by other sites through the browser | `guard()` in [`server.js`](server.js) |
-| what is tested | [`test/`](test) — 42 tests, `npm test`, throwaway vault, no network |
+| the warning before a chat is compacted, and the day journal | [`lib/compact.js`](lib/compact.js), [`lib/actions.js`](lib/actions.js) |
+| whether the memory is used at all: read-only measurements over your own chats | [`scripts/skill-usage/`](scripts/skill-usage) |
+| what is tested | [`test/`](test): 84 tests, `npm test`, throwaway vault, no network |
 
-**Provenance.** Exported on 2026-11-20 from a private working copy. Real notes, facts and names (the tests use made-up ones) were removed, so the public history starts with the export.
+**Provenance.** Exported on 2026-11-20 from a private working copy and updated from it on 2026-12-25. Real notes, facts and names (the tests use made-up ones) were removed, so the public history starts with the export.
 
 ## The problem
 
@@ -27,6 +29,8 @@ An agent that keeps its memory in Markdown files runs into the same issues soone
 - **Statuses drift.** "Submitted", "deployed", "paid" get copied into several notes and go stale. The agent then
   reports old state with confidence.
 - **The agent doesn't look.** Relevant memory exists, but nothing prompts the agent to check it before answering.
+- **Long chats get compacted.** Claude Code replaces the chat with a summary, and a decision that was only in the chat
+  is gone.
 - **Secrets leak.** Personal notes can contain credentials, and anything injected into the context can be repeated
   back.
 
@@ -37,12 +41,15 @@ vault-app handles these with:
 2. **Facts**: one entity, one record, with a state, a source, a date, an edit history and a "re-check after N days" TTL.
    Notes reference facts with `{{fact:id}}` instead of copying the status text.
 3. **Recall**: `vault-recall`, run from Claude Code's `UserPromptSubmit` hook, adds up to 1 KB of the most relevant
-   facts and notes to each prompt. It runs locally, with no network calls and no LLM, and is designed to finish
-   in under 150 ms.
+   facts and notes to each prompt, and names the skill to open first when you use one of your words for it. It runs
+   locally, with no network calls and no LLM, is designed to finish in under 150 ms, and says nothing when it isn't sure.
 4. **Redaction**: credentials are rejected when facts are written and removed from everything recall outputs.
    A sweep script checks this across all notes.
 5. **Verification**: `vault verify` checks facts against their source. Each check comes from a whitelist (grep over
-   ssh, `git log`, an HTTP GET, a local file grep) and is read-only.
+   ssh, `git log`, an HTTP GET, a local file grep) and is read-only. Over ssh it goes only to the hosts you listed.
+6. **Nothing is lost with the chat**: `compact-guard` warns about ten minutes before the chat is compacted, so that
+   decisions get written down in time; `action-log` keeps a journal of the day: what you asked, why Claude did it that
+   way, the steps, the answer.
 
 ## How it works
 
@@ -51,7 +58,8 @@ notes folder (~/claude-vault)        ~/.claude/skills/*/SKILL.md
   project/ reference/ feedback/ user/        │
   facts/facts.json  (source of truth)        │
   facts/FACTS.md    (generated view)         │
-  facts/synonyms.md (recall dictionary)      │
+  facts/synonyms.md, facts/skill_words.md    │
+  logs/YYYY-MM/     (day journals)           │
             │                                │
             └──────────────┬─────────────────┘
                            │  fs.watch → in-memory index (links, headings, statuses, dates)
@@ -69,12 +77,13 @@ notes folder (~/claude-vault)        ~/.claude/skills/*/SKILL.md
   that contains all terms, so a large file doesn't win just by being large.
 - `lib/facts.js` keeps facts in `facts/facts.json`, guarded by a lock file and written atomically. It regenerates
   `FACTS.md` on each change. States: `risk`, `blocked`, `wait`, `todo`, `later`, `done`, `info`. Each state has a
-  default TTL (2 to 30 days), after which the fact is marked as needing a re-check. A fact's state is guessed from
+  default TTL (2 to 180 days), after which the fact is marked as needing a re-check. A fact's state is guessed from
   its status text when you don't set it.
 - `lib/recall.js` does crude Russian/English stemming, maps phrases to concepts through a user-maintained synonyms
-  file, scores facts and note descriptions with an inverted index and IDF, and boosts a note when several matched
-  facts point to it. It returns at most 4 facts and 2 notes. Note metadata is cached in `$XDG_RUNTIME_DIR`, keyed by
-  file mtimes.
+  file, scores facts and notes with an inverted index and IDF, and boosts a note when matched facts point to it. A high
+  score isn't enough: a fact or note is shown only with evidence that the topic is right, such as a rare word in its
+  name. It returns at most 4 items, 2 of them notes, plus the names of up to 5 notes linked from each of the first two.
+  Note metadata is cached in `$XDG_RUNTIME_DIR`, and only changed notes are read again.
 - `lib/redact.js` hides known token formats (Anthropic/OpenAI, GitHub, Slack, AWS, Meta, Telegram, private keys),
   long mixed-case strings, and values that follow words like "password", "login" or "PIN".
 - `lib/memindex.js` (`vault index --build`) writes a short memory index, `MEMORY.next.md` (10 KB at most), next to
@@ -83,6 +92,8 @@ notes folder (~/claude-vault)        ~/.claude/skills/*/SKILL.md
   for any number of sessions, writes the PID of each `claude` process into a marker file, and the server exits on its
   own once no session process is alive. If the vault is a git repository, `vault-commit` takes a snapshot when a
   session starts and when it ends.
+- A failing hook never blocks the chat. The reason is kept in `~/.local/state/vault-app/*.err`, shown at the next session
+  start and removed after the first success.
 
 ## Requirements
 
@@ -96,7 +107,7 @@ notes folder (~/claude-vault)        ~/.claude/skills/*/SKILL.md
 
 ```bash
 git clone <this repo> vault-app && cd vault-app
-mkdir -p ~/bin && for f in vault vault-recall vaultctl vault-commit; do ln -sf "$PWD/bin/$f" ~/bin/$f; done
+mkdir -p ~/bin && for f in vault vault-recall vaultctl vault-commit action-log; do ln -sf "$PWD/bin/$f" ~/bin/$f; done
 
 # point it at your notes (defaults: ~/claude-vault and ~/.claude/skills)
 export VAULT_DIR=~/claude-vault
@@ -104,18 +115,24 @@ node server.js            # or: vaultctl start / vaultctl open
 # → http://127.0.0.1:4040
 ```
 
-Claude Code hooks (`~/.claude/settings.json`) that start the server with the first session, stop it after the last
-one, and add recall to each prompt:
+Then add the hooks: copy `hooks` from [`examples/settings.json`](examples/settings.json) into `~/.claude/settings.json`
+and replace `/path/to`.
 
-```json
-{
-  "hooks": {
-    "SessionStart":     [{ "hooks": [{ "type": "command", "command": "/path/to/vault-app/bin/vaultctl hook-start" }] }],
-    "SessionEnd":       [{ "hooks": [{ "type": "command", "command": "/path/to/vault-app/bin/vaultctl hook-stop" }] }],
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/path/to/vault-app/bin/vault-recall --hook" }] }]
-  }
-}
-```
+| event | command | what it does |
+|---|---|---|
+| `SessionStart` | `vaultctl hook-start` | starts the server with the first session, takes a git snapshot, tells you if a hook has been failing |
+| `SessionEnd` | `vaultctl hook-stop` | takes a snapshot, stops the server after the last session |
+| `UserPromptSubmit` | `vault-recall --hook` | adds matching facts, notes and skill names to the prompt |
+| `UserPromptSubmit`, `PostToolBatch` | `compact-guard` | warns when the chat is big enough to be compacted while you are away (200K tokens), and again about ten minutes before the limit |
+| `Stop` | `action-log --hook` | rebuilds today's journal in `logs/`, in the background |
+
+The journal holds your requests and Claude's answers, shortened, with passwords and tokens masked, and it stays in the
+notes folder and its git until you delete it. If you don't want it, leave out the `Stop` hook.
+
+Recall works by words, so it gets better when it knows yours. Copy [`examples/facts/`](examples/facts) into
+`$VAULT_DIR/facts/` and replace the samples: `synonyms.md` says how you call things, `skill_words.md` which skill a word
+leads to. `node scripts/chat-freq.js` counts the words in your own prompts, so that the ones you say every day stop
+counting as a topic; the result is personal and git ignores it.
 
 ## Commands
 
@@ -140,6 +157,9 @@ vault index --build          draft a short MEMORY.next.md (10 KB at most)
 
 vault-recall "phrase"        what recall would add to a prompt (--why shows scores, --json for scripts)
 vaultctl start|stop|restart|status|open|kill
+action-log [YYYY-MM-DD]      rebuild the journal of a day (today by default)
+bin/redact < in > out        mask passwords, tokens, keys and 12-digit numbers in exported text
+scripts/skill-usage/run.sh   how often recall brings what Claude needed (30 days of your chats)
 node scripts/recall-secret-sweep.js   run recall over every note and fact and count leaked credentials
 ```
 
@@ -153,15 +173,20 @@ Web UI shortcuts: `Ctrl+K` search and command palette, `Ctrl+E` edit/read, `Ctrl
 | `VAULT_DIR` | `~/claude-vault` | notes folder |
 | `SKILLS_DIR` | `~/.claude/skills` | skills shown next to notes |
 | `VAULT_PORT` | `4040` | HTTP port (always bound to 127.0.0.1) |
-| `VAULT_RUN_DIR` | `$XDG_RUNTIME_DIR/vault-app` | PID and session markers |
+| `VAULT_RUN_DIR` | `$XDG_RUNTIME_DIR/vault-app` | PID and session markers; a copy on another port uses `vault-app-<port>`, so it can't stop the main one |
+| `VAULT_LOG` | `server.log` in this folder | server log |
 | `VAULT_AUTOEXIT` | unset | `1` makes the server exit when no session is alive (set by `vaultctl`) |
 | `VAULT_USER` | OS user name | written as `by` when a fact is edited from the web UI |
-| `VAULT_PROD_HOST`, `VAULT_PROD_FILE` | `prod`, `~/app/package.json` | target of the `check=prod_version:<expected>` preset |
+| `VAULT_SSH_HOSTS` | unset | servers `vault verify` may read over ssh, comma-separated names from `~/.ssh/config`; unset means none |
+| `VAULT_CHAT_FREQ` | `lib/chat-freq.json` | word frequencies made by `scripts/chat-freq.js` |
+| `VAULT_EVERYDAY` | unset | notes that everything links to, comma-separated; recall leaves them out of the "nearby" line |
+| `CHATS_DIR` | `~/.claude/projects` | chat transcripts for the journal and the measurements |
 | `VAULT_ON_LAST_EXIT` | unset | shell command run by `vaultctl hook-stop` after the last session closes |
 
 Recall reads notes from `project/`, `reference/`, `feedback/` and `user/`, plus `facts/facts.json`.
 Its synonyms file is `facts/synonyms.md`, one group per line:
-`- canonical, variant, multi word variant → fact_id, note_name`.
+`- canonical, variant, multi word variant, ambiguous? → fact_id, note_name`. A `?` marks a word with other meanings: on
+its own it brings nothing up. `facts/skill_words.md` has the same format, the target is a folder in `SKILLS_DIR`.
 
 ## Tests
 
@@ -170,16 +195,20 @@ npm test          # node --test test/*.test.js
 ```
 
 The tests build a throwaway vault with made-up notes and facts in a temp directory, start the server on a random
-port, and cover facts, recall ranking, redaction, verify, the memory index and the CLI. They need no network.
+port, and cover facts, recall ranking, skill hints, redaction, verify, the memory index, the journal, the compaction
+warning, failing hooks, the measurement scripts and the CLI. They need no network.
 
 ## Limitations
 
 - The UI, CLI messages, stemmer and stop-word list are in Russian. English queries work, but stemming for English is
   minimal.
-- Recall is lexical (stems plus a hand-written synonyms file), not semantic, and has no embeddings.
+- Recall is lexical (stems plus a hand-written synonyms file), not semantic, and has no embeddings. Words from the text
+  of a note are used for Russian and Kazakh only: in notes, Latin letters are too often logins and passwords.
+- The compaction warning is an estimate from the documented rules and `~/.claude/settings.json`. It and the journal read
+  Claude Code's chat transcripts, whose format is undocumented and can change with an update.
 - It is a single-user local tool with no authentication: any local process can call the API. It listens on
   127.0.0.1 only, so don't expose the port. Requests coming through the browser from other sites are rejected
-  (Host allow-list against DNS rebinding, `Origin` / `Sec-Fetch-Site` checks on `/api/`, JSON-only POST bodies).
+  (Host allow-list against DNS rebinding, `Origin` / `Sec-Fetch-Site` checks on `/api/` and `/file/`, JSON-only POST bodies).
 - The memory layout (`desk_*` hub notes, `feedback/` rules marked ⚡, `MEMORY.md` as the home note) follows one
   personal convention. The rest works with any folder of Markdown files.
 
