@@ -13,6 +13,8 @@ claude-vault/
 facts.json
 FACTS.md
 MEMORY.next.md
+# word frequencies from your own chats (scripts/chat-freq.js)
+chat-freq.json
 
 # environment and secrets
 .env

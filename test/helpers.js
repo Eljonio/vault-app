@@ -6,8 +6,11 @@ const path = require('path');
 const CREATED = [];
 process.on('exit', () => { for (const d of CREATED) try { fs.rmSync(d, { recursive: true, force: true }); } catch {} });
 function tmpDir(prefix) { const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); CREATED.push(d); return d; }
-// кэш vault-recall тестов — во временную папку, а не в настоящий $XDG_RUNTIME_DIR
+// кэш vault-recall, служебная папка сервера и записи о сбоях — во временные папки, а не в настоящие
 process.env.XDG_RUNTIME_DIR = tmpDir('vault-rt-');
+process.env.XDG_STATE_HOME = tmpDir('vault-st-');
+// частоты слов из своих чатов на тесты не влияют
+process.env.VAULT_CHAT_FREQ = path.join(process.env.XDG_STATE_HOME, 'нет-такого-файла.json');
 
 // Синтетические «секреты» для тестов детектора собираются из частей, чтобы сканеры секретов
 // не принимали тестовые строки за настоящие ключи.
