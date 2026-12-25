@@ -9,8 +9,15 @@
 # Удалённую копию заводить только после того, как секреты вынесены в менеджер секретов.
 set -u
 VAULT="${VAULT_DIR:-$HOME/claude-vault}"
-cd "$VAULT" 2>/dev/null || { echo "vault-commit: нет $VAULT" >&2; exit 1; }
-[ -d .git ] || { echo "vault-commit: git не заведён (git init в $VAULT)" >&2; exit 1; }
+# причина одной строкой: git сначала может написать предупреждения, а сбой — это строка fatal: или error:
+fail() {
+  local why
+  why=$(grep -m1 -E '^(fatal|error):' <<<"$1" || head -n1 <<<"$1")
+  echo "vault-commit: ${why:-git не ответил}" >&2
+  exit 1
+}
+cd "$VAULT" 2>/dev/null || fail "нет папки $VAULT"
+[ -e .git ] || fail "git не заведён (git init в $VAULT)"
 
 # Страховка от утечки: если кто-то добавил remote — не коммитим молча, предупреждаем.
 if git remote | grep -q .; then
@@ -23,12 +30,23 @@ if [ "${1:-}" = "--before" ]; then
   msg="перед правкой ${2:-?}"
 fi
 
-git add -A
+# Снимки — по очереди: хуки разных сессий срабатывают одновременно, и git падает на index.lock.
+GIT=$(git rev-parse --absolute-git-dir) || fail "это не репозиторий git: $VAULT"
+exec 9>"$GIT/vault-commit.lock" || fail "нет доступа к $GIT"
+flock -w 5 9 || fail "другой снимок идёт дольше 5 с"
+# index.lock старше 10 минут — след выключения посреди снимка; пока он лежит, git не запишет ничего
+find "$GIT/index.lock" -mmin +10 -delete 2>/dev/null
+
+out=$(git add -A 2>&1) || fail "$out"
 git diff --cached --quiet && exit 0   # нечего коммитить
 
 files=$(git diff --cached --name-only | wc -l)
 stat=$(git diff --cached --shortstat | sed 's/^ //')
 [ -n "$msg" ] || msg="память: $files файл(ов) изменено"
 
-git commit -q -m "$msg" -m "$stat"
+# имя и почта из настроек git, а если их нет — свои: снимок не должен из-за этого срываться
+who=()
+git config user.email >/dev/null || who=(-c user.name=vault -c user.email=vault@localhost)
+# 9>&- — фоновая уборка git не должна держать очередь
+out=$(git "${who[@]}" commit -q -m "$msg" -m "$stat" 2>&1 9>&-) || fail "$out"
 echo "✓ снимок: $msg ($stat)"

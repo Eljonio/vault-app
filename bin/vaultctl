@@ -8,11 +8,13 @@
 #   vaultctl open                  — открыть в Firefox
 set -u
 APP_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"  # readlink: работает и через симлинк ~/bin/vaultctl
+VAULT="${VAULT_DIR:-$HOME/claude-vault}"
+PORT="${VAULT_PORT:-4040}"
 RUN_DIR="${VAULT_RUN_DIR:-${XDG_RUNTIME_DIR:-/tmp}/vault-app}"
 PID_FILE="$RUN_DIR/server.pid"
 SESS_DIR="$RUN_DIR/sessions"
-LOG="$APP_DIR/server.log"
-PORT="${VAULT_PORT:-4040}"
+LOG="${VAULT_LOG:-$APP_DIR/server.log}"
+ERR_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/vault-app"   # *.err — что сломалось в хуках (lib/hook.js), переживает перезагрузку
 URL="http://127.0.0.1:$PORT"
 mkdir -p "$SESS_DIR"
 
@@ -32,6 +34,20 @@ find_claude_pid() {
     pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
   done
   return 1
+}
+
+# Снимок памяти. Сбой сессию не роняет, но и не прячется: снимки могут не писаться неделями, и никто не узнает.
+snap() {
+  local out
+  # git у памяти не заведён — это выбор, а не сбой
+  if [[ ! -e "$VAULT/.git" ]] || out=$("$APP_DIR/bin/vault-commit" "$1" 2>&1); then rm -f "$ERR_DIR/git.err"; return 0; fi
+  mkdir -p "$ERR_DIR"
+  echo "$(date '+%F %T') снимок памяти в git не записался: $(grep -m1 '^vault-commit:' <<<"$out" || head -n1 <<<"$out")" | tee -a "$LOG" >"$ERR_DIR/git.err"
+}
+# Непочиненные сбои хуков — на экран пользователю и в контекст Claude. Починилось — сообщение пропало само.
+report_errors() {
+  compgen -G "$ERR_DIR/*.err" >/dev/null || return 0
+  node -e 'const text = require(process.argv[1]).report(); if (text) console.log(text)' "$APP_DIR/lib/hook.js"
 }
 
 case "${1:-status}" in
@@ -72,6 +88,7 @@ case "${1:-status}" in
     # Вызывается хуком Claude Code (SessionStart / SessionEnd): JSON с session_id на stdin.
     input=$(cat 2>/dev/null || true)
     sid=$(printf '%s' "$input" | sed -n 's/.*"session_id" *: *"\([^"]*\)".*/\1/p' | head -1)
+    sid=${sid//[^A-Za-z0-9._-]/}
     [[ -z "$sid" ]] && sid="hook-$PPID"
     if [[ "$1" == "hook-start" ]]; then
       "$0" start "$sid" >/dev/null
@@ -80,12 +97,13 @@ case "${1:-status}" in
       cpid=$(find_claude_pid || echo "$PPID")
       echo "$cpid" >"$SESS_DIR/$sid"
       # снимок памяти на входе: подберёт правки, сделанные вне Claude (Obsidian и т.п.)
-      [ -x "$APP_DIR/bin/vault-commit" ] && "$APP_DIR/bin/vault-commit" "память: правки вне сессии" >/dev/null 2>&1 || true
+      snap "память: правки вне сессии"
       echo "$(date '+%F %T') hook-start sid=$sid claude_pid=${cpid:-?}" >>"$LOG"
+      report_errors
     else
       echo "$(date '+%F %T') hook-stop sid=$sid" >>"$LOG"
       # снимок памяти на выходе: всё, что Claude наработал за сессию
-      [ -x "$APP_DIR/bin/vault-commit" ] && "$APP_DIR/bin/vault-commit" "память: итог сессии $sid" >/dev/null 2>&1 || true
+      snap "память: итог сессии $sid"
       "$0" stop "$sid" >/dev/null
       # закрылся последний чат — необязательная команда из окружения (например, запереть менеджер секретов)
       if [[ -z "$(ls -A "$SESS_DIR" 2>/dev/null)" && -n "${VAULT_ON_LAST_EXIT:-}" ]]; then
