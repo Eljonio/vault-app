@@ -142,20 +142,38 @@ function walk(rootKey, dir, rel, acc) {
   }
 }
 
+// Разобранные файлы: abs → {m, size, …}. Перечитываем только изменённые: раньше весь vault разбирался заново
+// при каждой правке и читался с диска на каждый поиск.
+const PARSED = new Map();
+const lowE = s => String(s || '').toLowerCase().replace(/ё/g, 'е');
+function readNote(abs) {
+  const st = fs.statSync(abs), c = PARSED.get(abs);
+  if (c && c.m === st.mtimeMs && c.size === st.size) return c;
+  const text = fs.readFileSync(abs, 'utf8');
+  const { fm, body } = parseFrontmatter(text);
+  const low = lowE(text);
+  const r = {
+    m: st.mtimeMs, size: st.size, mtime: st.mtime.toISOString(), fm, links: extractLinks(body), headings: extractHeadings(body),
+    factRefs: facts.refIds(body), hasDate: /Последнее обновление|Last updated/i.test(body), lines: text.split('\n'), low, lowLines: low.split('\n'),
+  };
+  PARSED.set(abs, r);
+  return r;
+}
+
 function buildIndex() {
   const files = [];
   for (const k of Object.keys(ROOTS)) walk(k, ROOTS[k], '', files);
+  const present = new Set(files.map(f => f.abs));
+  for (const abs of PARSED.keys()) if (!present.has(abs)) PARSED.delete(abs); // удалённые и переименованные
   const notes = [];
   const byId = new Map(), byKey = new Map();
   for (const f of files) {
-    let text, st;
-    try { text = fs.readFileSync(f.abs, 'utf8'); st = fs.statSync(f.abs); } catch { continue; }
-    const { fm, body } = parseFrontmatter(text);
+    let r;
+    try { r = readNote(f.abs); } catch { continue; }
+    const { fm, links, headings } = r;
     const id = `${f.rootKey}/${f.rel}`;
     const base = path.basename(f.rel, '.md');
     const folder = f.rel.includes('/') ? f.rel.split('/')[0] : '';
-    const links = extractLinks(body);
-    const headings = extractHeadings(body);
     const dates = headings.map(h => h.date).filter(Boolean).sort();
     const title = f.rootKey === 'skills' && base === 'SKILL' ? (fm.name || f.rel.split('/')[0]) : (fm.name || base);
     const note = {
@@ -163,17 +181,17 @@ function buildIndex() {
       name: fm.name || base,
       description: fm.description || '',
       type: fm.type || (f.rootKey === 'skills' ? 'skill' : folder || 'note'),
-      modified: fm.modified || st.mtime.toISOString(),
-      mtime: st.mtime.toISOString(),
-      size: st.size,
-      lines: text.split('\n').length,
+      modified: fm.modified || r.mtime,
+      mtime: r.mtime,
+      size: r.size,
+      lines: r.lines.length,
       links, headings: headings.length,
       lastDate: dates.length ? dates[dates.length - 1] : null,
       firstDate: dates.length ? dates[0] : null,
       statuses: countStatuses(headings),
       hasFm: Object.keys(fm).length > 0 || /^MEMORY/.test(base),
-      factRefs: facts.refIds(body),
-      hasDate: /Последнее обновление/i.test(body),
+      factRefs: r.factRefs,
+      hasDate: r.hasDate,
     };
     notes.push(note);
     byId.set(id, note);
@@ -280,7 +298,6 @@ function apiNote(id) {
 
 // --- формы слов и синонимы: «доставка» находит «доставки/доставить», «курьер» — «водитель» из facts/synonyms.md ---
 const recallLib = require('./lib/recall');
-const lowE = s => String(s || '').toLowerCase().replace(/ё/g, 'е');
 let SYN = { mtime: 0, groups: [] };
 function synonymGroups() {
   const p = path.join(ROOTS.vault, 'facts', 'synonyms.md');
@@ -306,6 +323,19 @@ function needlesFor(term) {
 }
 const hasAny = (low, needles) => needles.some(nd => low.includes(nd));
 
+// FACTS.md сгенерирован: вместо случайных строк показываем сами факты, их сразу берут через vault fact get
+function factSnippets(needles, lines) {
+  const rows = [];
+  for (const f of facts.all()) {
+    const name = lowE([f.id.replace(/_/g, ' '), f.title, (f.tags || []).join(' ')].join(' '));
+    const all = name + ' ' + lowE([f.status, f.value, f.src].join(' '));
+    const k = needles.filter(nd => hasAny(all, nd)).length;
+    if (k) rows.push({ f, k, named: needles.filter(nd => hasAny(name, nd)).length });
+  }
+  rows.sort((a, b) => b.k - a.k || b.named - a.named || String(b.f.since || '').localeCompare(String(a.f.since || '')));
+  return rows.slice(0, 5).map(({ f, k }) => ({ line: lines.indexOf('### ' + f.id) + 1, text: `${f.icon} ${f.id} — ${facts.statusWords(f)}`.slice(0, 220), k }));
+}
+
 function apiSearch(q, limit = 60) {
   q = (q || '').trim();
   if (!q) return [];
@@ -313,9 +343,9 @@ function apiSearch(q, limit = 60) {
   const needles = terms.map(needlesFor);
   const full = [], partial = [];
   for (const n of INDEX.notes) {
-    let text;
-    try { text = fs.readFileSync(n.abs, 'utf8'); } catch { continue; }
-    const low = lowE(text);
+    let r;
+    try { r = readNote(n.abs); } catch { continue; }
+    const { lines, low, lowLines } = r;
     const titleLow = lowE(n.title + ' ' + n.description);
     // AND по словам (у слова — любая из его форм/синонимов); если всех нет — кандидат в частичные
     const found = needles.map(nd => hasAny(low, nd) || hasAny(titleLow, nd));
@@ -326,13 +356,11 @@ function apiSearch(q, limit = 60) {
 
     // Ранг считаем по СТРОКАМ, а не по числу вхождений в файле: иначе побеждает
     // самый большой файл просто потому, что он большой.
-    const lines = text.split('\n');
     const hits = [];            // строки с несколькими словами запроса
     let bestOnLine = 0;
     for (let i = 0; i < lines.length; i++) {
-      const ll = lowE(lines[i]);
       let k = 0;
-      for (const nd of needles) if (hasAny(ll, nd)) k++;
+      for (const nd of needles) if (hasAny(lowLines[i], nd)) k++;
       if (k >= 2 || (terms.length === 1 && k === 1)) {
         hits.push({ line: i + 1, text: lines[i].trim().slice(0, 220), k });
         if (k > bestOnLine) bestOnLine = k;
@@ -345,7 +373,7 @@ function apiSearch(q, limit = 60) {
     // размером файла, а не смыслом.
     const pos = needles.map(nd => {
       const ls = [];
-      for (let i = 0; i < lines.length; i++) if (hasAny(lowE(lines[i]), nd)) ls.push(i);
+      for (let i = 0; i < lines.length; i++) if (hasAny(lowLines[i], nd)) ls.push(i);
       return ls;
     });
     let window = Infinity;
@@ -373,7 +401,7 @@ function apiSearch(q, limit = 60) {
     if (window < Infinity) score += Math.round(300 / (1 + window));  // чем кучнее, тем выше
 
     // сниппеты: сначала строки с бОльшим числом совпавших слов
-    let snippets = hits.slice(0, 3);
+    let snippets = n.id === 'vault/facts/FACTS.md' ? factSnippets(needles, lines) : hits.slice(0, 3);
     if (!snippets.length) {
       // показываем окрестность самого кучного места: по одной строке на слово, рядом
       const anchors = pos.map(ls => ls.length ? ls[0] : -1).filter(i => i >= 0).sort((a, b) => a - b);
@@ -461,7 +489,7 @@ function readBody(req) {
 // Сервер слушает только 127.0.0.1, но браузер пользователя — тоже локальный клиент: страница чужого
 // сайта может отправить сюда запрос. Поэтому:
 //  1) Host — только наш адрес (иначе через DNS rebinding чужой сайт читает заметки как «свой»);
-//  2) для /api/ заголовки Origin и Sec-Fetch-Site, если пришли, должны быть нашими;
+//  2) для /api/ и /file/ заголовки Origin и Sec-Fetch-Site, если пришли, должны быть нашими;
 //  3) тело POST — только application/json: с чужой страницы такой запрос без разрешения CORS не уйдёт.
 // CLI, curl и тесты этих заголовков не шлют и работают как раньше.
 const LOCAL_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
@@ -485,8 +513,11 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
     p = url.pathname;
-    const denied = guard(req, p.startsWith('/api/'));
-    if (denied) return send(res, denied[0], { error: denied[1] });
+    const denied = guard(req, p.startsWith('/api/') || p.startsWith('/file/'));
+    if (denied) {
+      console.error('отказ:', denied[1], req.method, p, 'host=' + req.headers.host, 'origin=' + (req.headers.origin || '-'));
+      return send(res, denied[0], { error: denied[1] });
+    }
     if (p.startsWith('/api/')) {
       if (p === '/api/tree') return send(res, 200, apiTree());
       if (p === '/api/note') {

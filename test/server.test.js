@@ -58,6 +58,9 @@ test('защита: чужая страница не пишет и не чита
   // DNS rebinding: чужое имя указывает на 127.0.0.1
   assert.equal((await raw('GET', '/api/tree', { Host: 'evil.example:' + PORT })).status, 403);
   assert.equal((await raw('GET', '/', { Host: 'evil.example' })).status, 403);
+  // вложения: картинку или скрипт из памяти чужая страница не подключит
+  assert.equal((await raw('GET', '/file/' + note, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  assert.equal((await raw('GET', '/file/' + note, { 'Sec-Fetch-Site': 'same-origin' })).status, 200);
 
   assert.equal((await j('/api/note?id=' + encodeURIComponent(note))).body.raw, before, 'заметка не изменилась');
 
@@ -107,6 +110,24 @@ test('GET /api/search: формы слов, синонимы и частичны
   const hit = body.find(r => r.base === 'project_delivery_test');
   assert.ok(hit && hit.partial, 'нет одного слова из двух — показать как частичное');
   assert.deepEqual(hit.missing, ['марсоход']);
+});
+
+test('поиск: вместо строк из FACTS.md — сами факты с id', async () => {
+  const hit = (await j('/api/search?q=' + encodeURIComponent('долг хостинга'))).body.find(r => r.base === 'FACTS');
+  assert.match(hit.snippets[0].text, /^⛔ hosting_debt — не оплачен$/);
+  const lines = fs.readFileSync(path.join(dir, 'facts', 'FACTS.md'), 'utf8').split('\n');
+  assert.equal(lines[hit.snippets[0].line - 1], '### hosting_debt');
+});
+
+test('поиск читает изменённый файл сразу, удалённый из него пропадает', async () => {
+  const find = async q => (await j('/api/search?q=' + encodeURIComponent(q))).body.map(r => r.base);
+  const p = path.join(dir, 'project', 'project_cache_test.md');
+  await post('/api/create', { root: 'vault', folder: 'project', name: 'project_cache_test' });
+  assert.deepEqual(await find('баклажаны'), []);
+  fs.appendFileSync(p, 'баклажаны\n');
+  assert.deepEqual(await find('баклажаны'), ['project_cache_test']);
+  fs.rmSync(p);
+  assert.deepEqual(await find('баклажаны'), []);
 });
 
 test('через веб пишутся только заметки: .git, скрипты и служебные папки закрыты; скрипты в заметках не выполняются', async () => {
