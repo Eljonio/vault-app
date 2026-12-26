@@ -124,10 +124,14 @@ and replace `/path/to`.
 | `SessionEnd` | `vaultctl hook-stop` | takes a snapshot, stops the server after the last session |
 | `UserPromptSubmit` | `vault-recall --hook` | adds matching facts, notes and skill names to the prompt |
 | `UserPromptSubmit`, `PostToolBatch` | `compact-guard` | warns when the chat is big enough to be compacted while you are away (200K tokens), and again about ten minutes before the limit |
-| `Stop` | `action-log --hook` | rebuilds today's journal in `logs/`, in the background |
+| `Stop` | `action-log --hook` | rebuilds today's journal in `logs/`, in the background; phrases listed in `hide.json` are left out |
 
 The journal holds your requests and Claude's answers, shortened, with passwords and tokens masked, and it stays in the
 notes folder and its git until you delete it. If you don't want it, leave out the `Stop` hook.
+
+To keep something out of the journal, list it in `~/.local/state/action-log/hide.json` as
+`[["regular expression", "replacement"]]`. The journal is rebuilt from the chat after every answer, so manual edits do
+not last.
 
 Recall works by words, so it gets better when it knows yours. Copy [`examples/facts/`](examples/facts) into
 `$VAULT_DIR/facts/` and replace the samples: `synonyms.md` says how you call things, `skill_words.md` which skill a word

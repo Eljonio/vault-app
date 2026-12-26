@@ -79,3 +79,23 @@ test('action-log: пишет logs/ГГГГ-ММ/день.md в память; с�
   assert.equal(run(vault, 'вчера').status, 1);
   assert.ok(!fs.existsSync(err), 'опечатка в дате — не сбой журнала');
 });
+
+test('action-log: hide.json вырезает лишнее при каждой сборке; испорченный список не даёт записать журнал без вырезок', () => {
+  const vault = tmpVault(), home = tmpDir('al-'), state = tmpDir('al-st-'), today = local(Date.now()).day;
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CHATS_DIR: path.join(home, 'chats'), XDG_STATE_HOME: state, VAULT_DIR: vault, ACTION_LOG_HIDE: '' };
+  const run = () => spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'action-log')], { env, encoding: 'utf8' });
+  const rules = path.join(state, 'action-log', 'hide.json'), out = path.join(vault, 'logs', today.slice(0, 7), today + '.md');
+  fs.mkdirSync(path.join(home, 'chats', 'demo'), { recursive: true });
+  fs.mkdirSync(path.dirname(rules), { recursive: true });
+  fs.writeFileSync(path.join(home, 'chats', 'demo', '0123456789.jsonl'), [say('user', 'закажи подарок: синий шарф', new Date()), say('assistant', 'Синий шарф заказан.', new Date())].join('\n'));
+
+  fs.writeFileSync(rules, JSON.stringify([['[Сс]иний шарф', '$& скрыто']]));
+  assert.equal(run().status, 0);
+  const text = fs.readFileSync(out, 'utf8');
+  assert.match(text, /закажи подарок: \$& скрыто/);
+  assert.doesNotMatch(text, /синий шарф/i);
+
+  fs.writeFileSync(rules, '[["синий');
+  assert.equal(run().status, 1);
+  assert.equal(fs.readFileSync(out, 'utf8'), text);
+});

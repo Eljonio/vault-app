@@ -13,8 +13,15 @@ const H = require(path.join(lib, 'hook.js'));
 const { isoLocal } = require(path.join(lib, 'facts.js'));
 const VAULT = process.env.VAULT_DIR || path.join(os.homedir(), 'claude-vault');
 const CHATS = process.env.CHATS_DIR || path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
+const HIDE = process.env.ACTION_LOG_HIDE || path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'action-log', 'hide.json');
 
 const list = dir => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } }; // чатов ещё не было
+// Журнал каждый раз собирается заново из чата, ручная правка в нём не держится. Что убрать: [["выражение", "замена"], …]
+function hide(text) {
+  let rules;
+  try { rules = JSON.parse(fs.readFileSync(HIDE, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return text; throw e; }
+  return rules.reduce((t, [from, to]) => t.replace(new RegExp(from, 'gu'), () => to), text);
+}
 function build(day) {
   const from = new Date(`${day}T00:00:00`).getTime(), files = [];
   for (const d of list(CHATS)) {
@@ -26,7 +33,7 @@ function build(day) {
   if (!fs.existsSync(VAULT)) throw new Error(`нет папки памяти ${VAULT}`);
   const out = path.join(VAULT, 'logs', day.slice(0, 7), `${day}.md`), tmp = `${out}.${process.pid}.tmp`;
   fs.mkdirSync(path.dirname(out), { recursive: true });
-  fs.writeFileSync(tmp, text, { mode: 0o600 });
+  fs.writeFileSync(tmp, hide(text), { mode: 0o600 });
   fs.renameSync(tmp, out);
   return out;
 }
